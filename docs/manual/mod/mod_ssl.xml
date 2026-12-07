@@ -1139,6 +1139,90 @@ required for changes to take effect.</p>
 </directivesynopsis>
 
 <directivesynopsis>
+<name>SSLTAIChainFile</name>
+<description>File of trust anchor decorated server certificate chains, served
+only when the client requests their trust anchor</description>
+<syntax>SSLTAIChainFile <var>file-path</var></syntax>
+<contextlist><context>server config</context>
+<context>virtual host</context></contextlist>
+<compatibility>Available in Apache HTTP Server 2.5.1 and later, if using an
+OpenSSL with trust anchor identifier support</compatibility>
+
+<usage>
+<p>
+This directive points to a PEM file of server certificate chains, each
+decorated with a trust anchor identifier as defined by
+<a href="https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids/">TLS
+Trust Anchor Identifiers</a>. Each chain is a <code>CERTIFICATE
+PROPERTIES</code> block carrying the trust anchor identifier, followed by the
+PEM-encoded certificates of the chain, leaf first. Such a file can be produced
+with <code>openssl generate_tai_chain</code>.</p>
+
+<p>
+Each chain is installed as an additional credential which is sent only when
+the client lists its trust anchor in the <code>trust_anchors</code> extension
+of its TLS 1.3 ClientHello. This is how Merkle Tree Certificates
+(<a href="https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs/">draft-ietf-plants-merkle-tree-certs</a>)
+are served: such a certificate can only be validated by a client that trusts
+its issuing Merkle Tree CA and asks for it.</p>
+
+<p>
+When several chains match the client's request, the first one in the file is
+used, so the file order is the order of preference. Clients that request none
+of the trust anchors, and connections not using TLS 1.3, get the certificates
+configured with <directive module="mod_ssl">SSLCertificateFile</directive>,
+which therefore remains required.</p>
+
+<p>
+The private key of each chain is found by its public key among the keys in
+the file named by <directive module="mod_ssl">SSLTAIKeyFile</directive> and
+any keys contained in this file.</p>
+
+<example><title>Example</title>
+<highlight language="config">
+SSLProtocol           TLSv1.3
+SSLCertificateFile    "/usr/local/apache2/conf/ssl.crt/server.crt"
+SSLCertificateKeyFile "/usr/local/apache2/conf/ssl.key/server.key"
+SSLTAIChainFile       "/usr/local/apache2/conf/ssl.crt/server-mtc.pem"
+SSLTAIKeyFile         "/usr/local/apache2/conf/ssl.key/server-mtc.key"
+</highlight>
+</example>
+
+<p>The file is read at server startup; a server restart is required for
+changes to take effect.</p>
+</usage>
+</directivesynopsis>
+
+<directivesynopsis>
+<name>SSLTAIKeyFile</name>
+<description>File of PEM-encoded private keys for the
+SSLTAIChainFile certificate chains</description>
+<syntax>SSLTAIKeyFile <var>file-path</var></syntax>
+<contextlist><context>server config</context>
+<context>virtual host</context></contextlist>
+<compatibility>Available in Apache HTTP Server 2.5.1 and later, if using an
+OpenSSL with trust anchor identifier support</compatibility>
+
+<usage>
+<p>
+This directive points to a file of one or more PEM-encoded private keys for
+the certificate chains given by
+<directive module="mod_ssl">SSLTAIChainFile</directive>. Each chain is matched
+to its key by public key, so the keys may be in any order. It is optional
+when the keys are contained in the <directive
+module="mod_ssl">SSLTAIChainFile</directive> file itself, although keeping
+keys and certificates in separate files is recommended.</p>
+
+<p>Unlike <directive module="mod_ssl">SSLCertificateKeyFile</directive>,
+encrypted private keys are not supported.</p>
+
+<p>This file is read at server startup, while the server is still running
+as <code>root</code> (before privilege dropping), so it should be owned by
+and readable only by <code>root</code>, since it contains private keys.</p>
+</usage>
+</directivesynopsis>
+
+<directivesynopsis>
 <name>SSLCertificateChainFile</name>
 <description>File of PEM-encoded Server CA Certificates</description>
 <syntax>SSLCertificateChainFile <var>file-path</var></syntax>
