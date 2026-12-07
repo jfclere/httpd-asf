@@ -1804,7 +1804,8 @@ static int ssl_no_passwd_prompt_cb(char *buf, int size, int rwflag,
 }
 
 
-#ifndef DEFINE_STACK_OF_EVP_PKEY
+/* Newer OpenSSL declares STACK_OF(EVP_PKEY) itself (with sk_EVP_PKEY_num) */
+#if !defined(DEFINE_STACK_OF_EVP_PKEY) && !defined(sk_EVP_PKEY_num)
 DEFINE_STACK_OF(EVP_PKEY)
 #endif
 
@@ -2209,6 +2210,77 @@ static apr_status_t ssl_init_server_uris(server_rec *s,
 #define LOG_SOURCE(mc_) ((mc_)->szCryptoDevice ? (mc_)->szCryptoDevice : "provider")
 #else
 #define LOG_SOURCE(mc_) "provider"
+#endif
+
+#ifdef HAVE_OPENSSL_TAI
+/*
+ * Install the SSLTAIChainFile chains as trust anchor negotiated credentials:
+ * each CERTIFICATE PROPERTIES block and the chain following it becomes a
+ * credential served only when the client requests its trust anchor (for
+ * example a Merkle Tree Certificate).  Each chain's key is found by public key
+ * among the SSLTAIKeyFile keys and any in the chain file itself.  The file
+ * order is the preference order.  The SSLCertificateFile certificates remain
+ * the fallback for clients that request none of the trust anchors.
+ */
+static apr_status_t ssl_init_server_tai_credentials(server_rec *s,
+                                                    modssl_ctx_t *mctx)
+{
+    const char *chains = mctx->pks->tai_chain_file;
+    const char *keys = mctx->pks->tai_key_file;
+    STACK_OF(EVP_PKEY) *pkeys = NULL;
+    STACK_OF(SSL_CREDENTIAL) *creds = NULL;
+    BIO *in = NULL;
+    apr_status_t rv = APR_EGENERAL;
+    int i;
+
+    ERR_clear_error();
+
+    if (keys) {
+        if ((pkeys = sk_EVP_PKEY_new_null()) == NULL
+            || (in = BIO_new_file(keys, "r")) == NULL
+            || !SSL_parse_private_keys(in, pkeys)) {
+            ap_log_error(APLOG_MARK, APLOG_EMERG, 0, s, APLOGNO()
+                         "Unable to load the SSLTAIKeyFile keys from %s",
+                         keys);
+            goto out;
+        }
+        BIO_free(in);
+        in = NULL;
+    }
+
+    if ((creds = sk_SSL_CREDENTIAL_new_null()) == NULL
+        || (in = BIO_new_file(chains, "r")) == NULL
+        || !SSL_parse_certificates_with_properties(in, pkeys, creds)) {
+        ap_log_error(APLOG_MARK, APLOG_EMERG, 0, s, APLOGNO()
+                     "Unable to load the SSLTAIChainFile chains from %s",
+                     chains);
+        goto out;
+    }
+
+    for (i = 0; i < sk_SSL_CREDENTIAL_num(creds); i++) {
+        if (!SSL_CTX_add1_credential(mctx->ssl_ctx,
+                                     sk_SSL_CREDENTIAL_value(creds, i))) {
+            ap_log_error(APLOG_MARK, APLOG_EMERG, 0, s, APLOGNO()
+                         "Unable to install trust anchor credential %d "
+                         "from %s", i, chains);
+            goto out;
+        }
+    }
+
+    ap_log_error(APLOG_MARK, APLOG_INFO, 0, s, APLOGNO()
+                 "%d trust anchor credential(s) for %s configured from %s",
+                 sk_SSL_CREDENTIAL_num(creds), mctx->sc->vhost_id, chains);
+    rv = APR_SUCCESS;
+
+out:
+    if (rv != APR_SUCCESS) {
+        ssl_log_ssl_error(SSLLOG_MARK, APLOG_EMERG, s);
+    }
+    BIO_free(in);
+    sk_SSL_CREDENTIAL_pop_free(creds, SSL_CREDENTIAL_free);
+    sk_EVP_PKEY_pop_free(pkeys, EVP_PKEY_free);
+    return rv;
+}
 #endif
 
 static apr_status_t ssl_init_server_certs(server_rec *s,
@@ -3199,6 +3271,15 @@ static apr_status_t ssl_init_server_ctx(server_rec *s,
         }
 
     }
+
+#ifdef HAVE_OPENSSL_TAI
+    if (pks->tai_chain_file) {
+        if ((rv = ssl_init_server_tai_credentials(s, sc->server))
+            != APR_SUCCESS) {
+            return rv;
+        }
+    }
+#endif
 
 
 #ifdef HAVE_SSL_CONF_CMD

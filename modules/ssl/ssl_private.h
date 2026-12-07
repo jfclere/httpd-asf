@@ -137,6 +137,17 @@
 #undef HAVE_OPENSSL_ECH
 #endif
 
+/*
+ * Check if OpenSSL supports trust anchor IDs (draft-ietf-tls-trust-anchor-ids)
+ * and the SSL_CREDENTIAL API, used to serve trust anchor negotiated chains such
+ * as Merkle Tree Certificates.
+ */
+#if defined(TLSEXT_TYPE_trust_anchors)
+#define HAVE_OPENSSL_TAI
+#else
+#undef HAVE_OPENSSL_TAI
+#endif
+
 #if (OPENSSL_VERSION_NUMBER < 0x0090801f)
 #error mod_ssl requires OpenSSL 0.9.8a or later
 #endif
@@ -769,6 +780,11 @@ typedef struct {
     apr_array_header_t *cert_files;
     apr_array_header_t *key_files;
 
+    /* Trust anchor decorated chains (CERTIFICATE PROPERTIES + chain), served
+     * only when the client requests their trust anchor, and their keys */
+    const char  *tai_chain_file;
+    const char  *tai_key_file;
+
     /** Certificates which specify the set of CA names which should be
      * sent in the CertificateRequest message: */
     apr_array_header_t *trust_request_uris;
@@ -1003,6 +1019,10 @@ const char  *ssl_cmd_SSLStoreURI(cmd_parms *, void *, const char *);
 const char  *ssl_cmd_SSLCertificateFile(cmd_parms *, void *, const char *);
 const char  *ssl_cmd_SSLCertificateKeyFile(cmd_parms *, void *, const char *);
 const char  *ssl_cmd_SSLCertificateChainFile(cmd_parms *, void *, const char *);
+#ifdef HAVE_OPENSSL_TAI
+const char  *ssl_cmd_SSLTAIChainFile(cmd_parms *, void *, const char *);
+const char  *ssl_cmd_SSLTAIKeyFile(cmd_parms *, void *, const char *);
+#endif
 const char  *ssl_cmd_SSLTrustURI(cmd_parms *, void *, const char *);
 const char  *ssl_cmd_SSLCACertificatePath(cmd_parms *, void *, const char *);
 const char  *ssl_cmd_SSLCACertificateFile(cmd_parms *, void *, const char *);

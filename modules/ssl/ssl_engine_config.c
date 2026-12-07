@@ -343,6 +343,8 @@ static void modssl_ctx_cfg_merge_server(apr_pool_t *p,
     cfgMergeArray(pks->uris);
     cfgMergeArray(pks->cert_files);
     cfgMergeArray(pks->key_files);
+    cfgMergeString(pks->tai_chain_file);
+    cfgMergeString(pks->tai_key_file);
 
     cfgMergeArray(pks->trust_request_uris);
     cfgMergeString(pks->ca_name_path);
@@ -1150,6 +1152,40 @@ const char *ssl_cmd_SSLCertificateKeyFile(cmd_parms *cmd,
 
     return NULL;
 }
+
+#ifdef HAVE_OPENSSL_TAI
+const char *ssl_cmd_SSLTAIChainFile(cmd_parms *cmd,
+                                    void *dcfg,
+                                    const char *arg)
+{
+    SSLSrvConfigRec *sc = mySrvConfig(cmd->server);
+    const char *err;
+
+    if ((err = ssl_cmd_check_file(cmd, &arg))) {
+        return err;
+    }
+
+    sc->server->pks->tai_chain_file = arg;
+
+    return NULL;
+}
+
+const char *ssl_cmd_SSLTAIKeyFile(cmd_parms *cmd,
+                                  void *dcfg,
+                                  const char *arg)
+{
+    SSLSrvConfigRec *sc = mySrvConfig(cmd->server);
+    const char *err;
+
+    if ((err = ssl_cmd_check_file(cmd, &arg))) {
+        return err;
+    }
+
+    sc->server->pks->tai_key_file = arg;
+
+    return NULL;
+}
+#endif
 
 const char *ssl_cmd_SSLCertificateChainFile(cmd_parms *cmd,
                                             void *dcfg,
@@ -2810,6 +2846,10 @@ static void modssl_ctx_dump(modssl_ctx_t *ctx, apr_pool_t *p, int proxy,
             DMP_STRARR("SSLStoreURI", ctx->pks->uris);
             DMP_STRARR("SSLCertificateFile", ctx->pks->cert_files);
             DMP_STRARR("SSLCertificateKeyFile", ctx->pks->key_files);
+#ifdef HAVE_OPENSSL_TAI
+            DMP_STRING("SSLTAIChainFile", ctx->pks->tai_chain_file);
+            DMP_STRING("SSLTAIKeyFile", ctx->pks->tai_key_file);
+#endif
         }
 #ifdef HAVE_OCSP_STAPLING
         DMP_ON_OFF("SSLUseStapling", ctx->stapling_enabled);

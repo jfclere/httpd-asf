@@ -122,6 +122,15 @@ static const command_rec ssl_config_cmds[] = {
     SSL_CMD_SRV(CertificateChainFile, TAKE1,
                 "SSL Server CA Certificate Chain file "
                 "('/path/to/file' - PEM encoded)")
+#ifdef HAVE_OPENSSL_TAI
+    SSL_CMD_SRV(TAIChainFile, TAKE1,
+                "SSL Server trust anchor decorated certificate chains, served "
+                "only when the client requests their trust anchor "
+                "('/path/to/file' - PEM, CERTIFICATE PROPERTIES + chain)")
+    SSL_CMD_SRV(TAIKeyFile, TAKE1,
+                "SSL Server private keys for SSLTAIChainFile "
+                "('/path/to/file' - PEM encoded)")
+#endif
 #ifdef HAVE_TLS_SESSION_TICKETS
     SSL_CMD_SRV(SessionTicketKeyFile, TAKE1,
                 "TLS session ticket encryption/decryption key file (RFC 5077) "
