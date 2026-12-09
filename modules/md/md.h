@@ -170,6 +170,7 @@ struct md_t {
 #define MD_KEY_KEYAUTHZ         "keyAuthorization"
 #define MD_KEY_LAST             "last"
 #define MD_KEY_LAST_RUN         "last-run"
+#define MD_KEY_LEVEL            "level"
 #define MD_KEY_LOCATION         "location"
 #define MD_KEY_LOG              "log"
 #define MD_KEY_MDS              "managed-domains"

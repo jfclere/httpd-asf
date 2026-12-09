@@ -733,6 +733,18 @@ MDPrivateKeys secp256r1 rsa3072
                 The EC types supported depend on the CA you use. For Let's encrypt
                 the supported curves include 'secp256r1' and 'secp384r1'.
             </p><p>
+                Post-quantum ML-DSA (FIPS 204) keys are configured with the
+                types 'mldsa44', 'mldsa65' and 'mldsa87' (also accepted as
+                'ML-DSA-44' etc.). They need OpenSSL 3.5 or later, and a CA
+                that issues certificates for ML-DSA keys. The key files are
+                named after the type, for example <code>privkey.mldsa65.pem</code>.
+            </p>
+            <example><title>Example</title>
+                <highlight language="config">
+MDPrivateKeys mldsa65
+                </highlight>
+            </example>
+            <p>
                 Each key and certificate type is stored in its own file in the
                 MD store. The key type is part of the file name with some backward
                 compatible naming for RSA certificates. So you may continue sharing

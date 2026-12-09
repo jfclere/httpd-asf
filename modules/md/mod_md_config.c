@@ -1064,6 +1064,13 @@ static const char *md_config_set_pkeys(cmd_parms *cmd, void *dc,
             }
             md_pkeys_spec_add_rsa(config->pks, (unsigned int)bits);
         }
+        else if (md_pkey_mldsa_level_parse(ptype)) {
+            unsigned int level = md_pkey_mldsa_level_parse(ptype);
+            if (md_pkeys_spec_contains_mldsa(config->pks, level)) {
+                return apr_psprintf(cmd->pool, "two keys of type '%s' are not possible.", argv[i]);
+            }
+            md_pkeys_spec_add_mldsa(config->pks, level);
+        }
         else {
             if (md_pkeys_spec_contains_ec(config->pks, argv[i])) {
                 return apr_psprintf(cmd->pool, "two keys of type '%s' are not possible.", argv[i]);

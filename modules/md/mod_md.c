@@ -1384,6 +1384,9 @@ static int md_answer_challenge(conn_rec *c, const char *servername,
     if (hook_rv == DECLINED)
       hook_rv = md_get_challenge_cert(c, servername, sc, MD_PKEY_TYPE_EC,
                                       pcert_pem, pkey_pem);
+    if (hook_rv == DECLINED)
+      hook_rv = md_get_challenge_cert(c, servername, sc, MD_PKEY_TYPE_MLDSA,
+                                      pcert_pem, pkey_pem);
 
     if (DECLINED == hook_rv) {
         ap_log_cerror(APLOG_MARK, APLOG_INFO, 0, c, APLOGNO(10080)

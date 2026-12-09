@@ -77,6 +77,13 @@
 #define ASN1_STRING_get_length(x)  ((size_t)ASN1_STRING_length(x))
 #endif
 
+/* ML-DSA (FIPS 204) keys are available from OpenSSL 3.5 on */
+#if OPENSSL_VERSION_NUMBER >= 0x30500000L \
+    && !defined(LIBRESSL_VERSION_NUMBER) && !defined(OPENSSL_IS_BORINGSSL) \
+    && !defined(OPENSSL_NO_ML_DSA)
+#define MD_HAVE_MLDSA 1
+#endif
+
 static int initialized;
 
 struct md_pkey_t {
@@ -389,6 +396,59 @@ void md_pkeys_spec_add_ec(md_pkeys_spec_t *pks, const char *curve)
     md_pkeys_spec_add(pks, spec);
 }
 
+unsigned int md_pkey_mldsa_level_parse(const char *name)
+{
+    const char *s;
+
+    if (!name) return 0;
+    if (!apr_cstr_casecmpn("mldsa", name, 5)) {
+        s = name + 5;
+    }
+    else if (!apr_cstr_casecmpn("ml-dsa-", name, 7)) {
+        s = name + 7;
+    }
+    else {
+        return 0;
+    }
+    if (!strcmp("44", s)) return 44;
+    if (!strcmp("65", s)) return 65;
+    if (!strcmp("87", s)) return 87;
+    return 0;
+}
+
+int md_pkeys_spec_contains_mldsa(md_pkeys_spec_t *pks, unsigned int level)
+{
+    md_pkey_spec_t *spec;
+    int i;
+    for (i = 0; i < pks->specs->nelts; ++i) {
+        spec = APR_ARRAY_IDX(pks->specs, i, md_pkey_spec_t*);
+        if (MD_PKEY_TYPE_MLDSA == spec->type
+            && spec->params.mldsa.level == level) return 1;
+    }
+    return 0;
+}
+
+void md_pkeys_spec_add_mldsa(md_pkeys_spec_t *pks, unsigned int level)
+{
+    md_pkey_spec_t *spec;
+
+    spec = apr_pcalloc(pks->p, sizeof(*spec));
+    spec->type = MD_PKEY_TYPE_MLDSA;
+    spec->params.mldsa.level = level;
+    md_pkeys_spec_add(pks, spec);
+}
+
+/* The static spec name of an ML-DSA parameter set, used in file names. */
+static const char *mldsa_name(apr_uint32_t level)
+{
+    switch (level) {
+        case 44: return "mldsa44";
+        case 65: return "mldsa65";
+        case 87: return "mldsa87";
+        default: return "mldsa";
+    }
+}
+
 const char *md_pkey_spec_to_str(const md_pkey_spec_t *spec, apr_pool_t *p)
 {
     switch (spec->type) {
@@ -402,6 +462,8 @@ const char *md_pkey_spec_to_str(const md_pkey_spec_t *spec, apr_pool_t *p)
             if (spec->params.ec.curve)
                 return apr_psprintf(p, "ec-%s", spec->params.ec.curve);
             return "ec";
+        case MD_PKEY_TYPE_MLDSA:
+            return mldsa_name(spec->params.mldsa.level);
         default:
             return "unsupported";
     }
@@ -426,6 +488,10 @@ md_json_t *md_pkey_spec_to_json(const md_pkey_spec_t *spec, apr_pool_t *p)
                 if (spec->params.ec.curve) {
                     md_json_sets(spec->params.ec.curve, json, MD_KEY_CURVE, NULL);
                 }
+                break;
+            case MD_PKEY_TYPE_MLDSA:
+                md_json_sets("ML-DSA", json, MD_KEY_TYPE, NULL);
+                md_json_setl((long)spec->params.mldsa.level, json, MD_KEY_LEVEL, NULL);
                 break;
             default:
                 md_json_sets("Unsupported", json, MD_KEY_TYPE, NULL);
@@ -487,6 +553,11 @@ md_pkey_spec_t *md_pkey_spec_from_json(struct md_json_t *json, apr_pool_t *p)
                 spec->params.ec.curve = NULL;
             }
         }
+        else if (!apr_cstr_casecmp("ML-DSA", s)) {
+            spec->type = MD_PKEY_TYPE_MLDSA;
+            l = md_json_getl(json, MD_KEY_LEVEL, NULL);
+            spec->params.mldsa.level = (l == 44 || l == 87)? (apr_uint32_t)l : 65;
+        }
     }
     return spec;
 }
@@ -536,6 +607,8 @@ int md_pkey_spec_eq(const md_pkey_spec_t *s1, const md_pkey_spec_t *s2)
                     return 0;
                 }
                 return !strcmp(s1->params.ec.curve, s2->params.ec.curve);
+            case MD_PKEY_TYPE_MLDSA:
+                return s1->params.mldsa.level == s2->params.mldsa.level;
         }
     }
     return 0;
@@ -575,6 +648,9 @@ static md_pkey_spec_t *pkey_spec_clone(apr_pool_t *p, md_pkey_spec_t *spec)
         case MD_PKEY_TYPE_EC:
             nspec->params.ec.curve = apr_pstrdup(p, spec->params.ec.curve);
             break;
+        case MD_PKEY_TYPE_MLDSA:
+            nspec->params.mldsa.level = spec->params.mldsa.level;
+            break;
     }
     return nspec;
 }
@@ -588,6 +664,8 @@ const char *md_pkey_spec_name(const md_pkey_spec_t *spec)
             return "rsa";
         case MD_PKEY_TYPE_EC:
             return spec->params.ec.curve;
+        case MD_PKEY_TYPE_MLDSA:
+            return mldsa_name(spec->params.mldsa.level);
     }
     return "unknown";
 }
@@ -817,6 +895,15 @@ leave:
  */
 static const EVP_MD *pkey_get_MD(md_pkey_t *pkey)
 {
+#ifdef MD_HAVE_MLDSA
+    /* ML-DSA signs the message itself, no separate digest. Provider-only
+     * key types have no reliable EVP_PKEY_id(), so check by name. */
+    if (EVP_PKEY_is_a(pkey->pkey, "ML-DSA-44")
+        || EVP_PKEY_is_a(pkey->pkey, "ML-DSA-65")
+        || EVP_PKEY_is_a(pkey->pkey, "ML-DSA-87")) {
+        return NULL;
+    }
+#endif
     switch (EVP_PKEY_id(pkey->pkey)) {
 #ifdef NID_ED25519
     case NID_ED25519:
@@ -997,6 +1084,38 @@ leave:
     return rv;
 }
 
+static apr_status_t gen_mldsa(md_pkey_t **ppkey, apr_pool_t *p, apr_uint32_t level)
+{
+#ifdef MD_HAVE_MLDSA
+    const char *alg;
+
+    switch (level) {
+        case 44: alg = "ML-DSA-44"; break;
+        case 65: alg = "ML-DSA-65"; break;
+        case 87: alg = "ML-DSA-87"; break;
+        default:
+            md_log_perror(MD_LOG_MARK, MD_LOG_WARNING, 0, p,
+                          "unsupported ML-DSA parameter set: %u", level);
+            *ppkey = NULL;
+            return APR_EINVAL;
+    }
+    *ppkey = make_pkey(p);
+    if (NULL == ((*ppkey)->pkey = EVP_PKEY_Q_keygen(NULL, NULL, alg))) {
+        md_log_perror(MD_LOG_MARK, MD_LOG_WARNING, 0, p,
+                      "error generate pkey %s", alg);
+        *ppkey = NULL;
+        return APR_EGENERAL;
+    }
+    return APR_SUCCESS;
+#else
+    (void)level;
+    md_log_perror(MD_LOG_MARK, MD_LOG_WARNING, 0, p,
+                  "ML-DSA keys need OpenSSL 3.5 or later");
+    *ppkey = NULL;
+    return APR_ENOTIMPL;
+#endif
+}
+
 apr_status_t md_pkey_gen(md_pkey_t **ppkey, apr_pool_t *p, md_pkey_spec_t *spec)
 {
     md_pkey_type_t ptype = spec? spec->type : MD_PKEY_TYPE_DEFAULT;
@@ -1007,6 +1126,8 @@ apr_status_t md_pkey_gen(md_pkey_t **ppkey, apr_pool_t *p, md_pkey_spec_t *spec)
             return gen_rsa(ppkey, p, spec->params.rsa.bits);
         case MD_PKEY_TYPE_EC:
             return gen_ec(ppkey, p, spec->params.ec.curve);
+        case MD_PKEY_TYPE_MLDSA:
+            return gen_mldsa(ppkey, p, spec->params.mldsa.level);
         default:
             return APR_ENOTIMPL;
     }

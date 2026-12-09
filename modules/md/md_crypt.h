@@ -50,6 +50,7 @@ typedef enum {
     MD_PKEY_TYPE_DEFAULT,
     MD_PKEY_TYPE_RSA,
     MD_PKEY_TYPE_EC,
+    MD_PKEY_TYPE_MLDSA,
 } md_pkey_type_t;
 
 typedef struct md_pkey_rsa_params_t {
@@ -60,11 +61,17 @@ typedef struct md_pkey_ec_params_t {
     const char *curve;
 } md_pkey_ec_params_t;
 
+/* ML-DSA (FIPS 204) parameter set: 44, 65 or 87 */
+typedef struct md_pkey_mldsa_params_t {
+    apr_uint32_t level;
+} md_pkey_mldsa_params_t;
+
 typedef struct md_pkey_spec_t {
     md_pkey_type_t type;
     union {
         md_pkey_rsa_params_t rsa;
         md_pkey_ec_params_t ec;
+        md_pkey_mldsa_params_t mldsa;
     } params;
 } md_pkey_spec_t;
 
@@ -85,6 +92,11 @@ int md_pkeys_spec_contains_rsa(md_pkeys_spec_t *pks);
 void md_pkeys_spec_add_rsa(md_pkeys_spec_t *pks, unsigned int bits);
 int md_pkeys_spec_contains_ec(md_pkeys_spec_t *pks, const char *curve);
 void md_pkeys_spec_add_ec(md_pkeys_spec_t *pks, const char *curve);
+/* Parse "mldsa44", "mldsa65", "mldsa87" (or "ML-DSA-65" etc.), case-insensitive.
+ * Returns the parameter set, or 0 if name is not an ML-DSA key type. */
+unsigned int md_pkey_mldsa_level_parse(const char *name);
+int md_pkeys_spec_contains_mldsa(md_pkeys_spec_t *pks, unsigned int level);
+void md_pkeys_spec_add_mldsa(md_pkeys_spec_t *pks, unsigned int level);
 int md_pkeys_spec_eq(md_pkeys_spec_t *pks1, md_pkeys_spec_t *pks2);
 md_pkeys_spec_t *md_pkeys_spec_clone(apr_pool_t *p, const md_pkeys_spec_t *pks);
 int md_pkeys_spec_is_empty(const md_pkeys_spec_t *pks);
