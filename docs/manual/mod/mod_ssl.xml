@@ -1159,6 +1159,15 @@ PEM-encoded certificates of the chain, leaf first. Such a file can be produced
 with <code>openssl generate_tai_chain</code>.</p>
 
 <p>
+A file without any <code>CERTIFICATE PROPERTIES</code> block is also accepted
+when its first certificate is a Merkle Tree Certificate, that is when its
+issuer is a trust anchor identifier: the certificate file as an ACME client
+such as certbot or <module>mod_md</module> stores it. The trust anchor
+identifier is then taken from the issuer, only that first certificate is
+served, and any further certificate in the file (the unsigned Merkle Tree
+CA certificate, which must not be sent) is ignored.</p>
+
+<p>
 Each chain is installed as an additional credential which is sent only when
 the client lists its trust anchor in the <code>trust_anchors</code> extension
 of its TLS 1.3 ClientHello. This is how Merkle Tree Certificates

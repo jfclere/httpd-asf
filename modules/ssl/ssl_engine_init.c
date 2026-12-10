@@ -2213,6 +2213,133 @@ static apr_status_t ssl_init_server_uris(server_rec *s,
 #endif
 
 #ifdef HAVE_OPENSSL_TAI
+/* ASN.1 universal tag of RELATIVE-OID, the type of a trust anchor ID value */
+#define MODSSL_ASN1_RELATIVE_OID 13
+
+/*
+ * If the issuer of cert is a trust anchor ID, as for a Merkle Tree
+ * Certificate (draft-ietf-plants-merkle-tree-certs), whose issuer is a single
+ * id-rdna-trustAnchorID attribute (or its draft experimental equivalent),
+ * point *id at its binary relative OID and return its length.  Return 0 if
+ * the issuer is anything else.
+ */
+static int ssl_tai_from_issuer(X509 *cert, const unsigned char **id)
+{
+    const X509_NAME *name = X509_get_issuer_name(cert);
+    const X509_NAME_ENTRY *ne;
+    const ASN1_OBJECT *obj;
+    const ASN1_STRING *val;
+    ASN1_OBJECT *iana, *draft;
+    int match, len;
+
+    if (name == NULL || X509_NAME_entry_count(name) != 1)
+        return 0;
+    ne = X509_NAME_get_entry(name, 0);
+    obj = X509_NAME_ENTRY_get_object(ne);
+    val = X509_NAME_ENTRY_get_data(ne);
+    iana = OBJ_txt2obj("1.3.6.1.5.5.7.25.3", 1);       /* id-rdna-trustAnchorID */
+    draft = OBJ_txt2obj("1.3.6.1.4.1.44363.47.3", 1);  /* draft experimental */
+    match = (iana != NULL && OBJ_cmp(obj, iana) == 0)
+            || (draft != NULL && OBJ_cmp(obj, draft) == 0);
+    ASN1_OBJECT_free(iana);
+    ASN1_OBJECT_free(draft);
+    if (!match || ASN1_STRING_type(val) != MODSSL_ASN1_RELATIVE_OID)
+        return 0;
+#if OPENSSL_VERSION_NUMBER >= 0x40100000L
+    len = (int)ASN1_STRING_get_length(val);
+#else
+    len = ASN1_STRING_length(val);
+#endif
+    if (len < 1 || len > TLSEXT_TRUST_ANCHOR_ID_MAX_LEN)
+        return 0;
+    *id = ASN1_STRING_get0_data(val);
+    return len;
+}
+
+/*
+ * Open the SSLTAIChainFile for SSL_parse_certificates_with_properties().
+ * A file with CERTIFICATE PROPERTIES blocks is used as it is.  A file without
+ * any, such as a Merkle Tree Certificate as an ACME CA delivers it (certbot,
+ * mod_md), is accepted when its first certificate's issuer is a trust anchor
+ * ID: that leaf alone is returned, decorated with a CERTIFICATE PROPERTIES
+ * block carrying the issuer as its trust_anchor_id.  Any further certificates
+ * (the CA certificate of an MTC, which must not be sent) are dropped.
+ */
+static BIO *ssl_tai_chain_open(server_rec *s, const char *file)
+{
+    BIO *in, *out = NULL;
+    char *name = NULL, *header = NULL;
+    unsigned char *data = NULL, *leaf = NULL;
+    long len = 0, leaf_len = 0;
+    int has_props = 0, id_len;
+    const unsigned char *id, *p;
+    unsigned char props[6 + TLSEXT_TRUST_ANCHOR_ID_MAX_LEN];
+    X509 *cert = NULL;
+
+    if ((in = BIO_new_file(file, "r")) == NULL)
+        return NULL;
+    while (PEM_read_bio(in, &name, &header, &data, &len)) {
+        if (!strcmp(name, "CERTIFICATE PROPERTIES")) {
+            has_props = 1;
+        }
+        else if (!strcmp(name, "CERTIFICATE") && leaf == NULL) {
+            leaf = data;
+            leaf_len = len;
+            data = NULL;
+        }
+        OPENSSL_free(name);
+        OPENSSL_free(header);
+        OPENSSL_free(data);
+        name = header = NULL;
+        data = NULL;
+        if (has_props)
+            break;
+    }
+    ERR_clear_error();          /* the end of the file ends the loop */
+    BIO_free(in);
+
+    if (has_props || leaf == NULL) {
+        /* Decorated already, or nothing to decorate: let the parser decide */
+        OPENSSL_free(leaf);
+        return BIO_new_file(file, "r");
+    }
+
+    p = leaf;
+    if ((cert = d2i_X509(NULL, &p, leaf_len)) == NULL
+        || (id_len = ssl_tai_from_issuer(cert, &id)) == 0) {
+        ap_log_error(APLOG_MARK, APLOG_EMERG, 0, s, APLOGNO()
+                     "SSLTAIChainFile %s has no CERTIFICATE PROPERTIES block "
+                     "and its certificate is not issued under a trust anchor "
+                     "ID (not a Merkle Tree Certificate)", file);
+        goto out;
+    }
+
+    /* CertificatePropertyList: one trust_anchor_id (type 0) property */
+    props[0] = (unsigned char)((4 + id_len) >> 8);
+    props[1] = (unsigned char)(4 + id_len);
+    props[2] = 0;
+    props[3] = 0;
+    props[4] = (unsigned char)(id_len >> 8);
+    props[5] = (unsigned char)id_len;
+    memcpy(props + 6, id, (size_t)id_len);
+
+    if ((out = BIO_new(BIO_s_mem())) == NULL
+        || !PEM_write_bio(out, "CERTIFICATE PROPERTIES", "", props, 6 + id_len)
+        || !PEM_write_bio(out, "CERTIFICATE", "", leaf, leaf_len)) {
+        BIO_free(out);
+        out = NULL;
+        goto out;
+    }
+    ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s, APLOGNO()
+                 "SSLTAIChainFile %s: no CERTIFICATE PROPERTIES block, using "
+                 "the trust anchor ID of the certificate's issuer", file);
+
+out:
+    X509_free(cert);
+    OPENSSL_free(leaf);
+    return out;
+}
+
 /*
  * Install the SSLTAIChainFile chains as trust anchor negotiated credentials:
  * each CERTIFICATE PROPERTIES block and the chain following it becomes a
@@ -2249,7 +2376,7 @@ static apr_status_t ssl_init_server_tai_credentials(server_rec *s,
     }
 
     if ((creds = sk_SSL_CREDENTIAL_new_null()) == NULL
-        || (in = BIO_new_file(chains, "r")) == NULL
+        || (in = ssl_tai_chain_open(s, chains)) == NULL
         || !SSL_parse_certificates_with_properties(in, pkeys, creds)) {
         ap_log_error(APLOG_MARK, APLOG_EMERG, 0, s, APLOGNO()
                      "Unable to load the SSLTAIChainFile chains from %s",
