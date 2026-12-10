@@ -738,6 +738,12 @@ MDPrivateKeys secp256r1 rsa3072
                 'ML-DSA-44' etc.). They need OpenSSL 3.5 or later, and a CA
                 that issues certificates for ML-DSA keys. The key files are
                 named after the type, for example <code>privkey.mldsa65.pem</code>.
+            </p><p>
+                Some CAs issue Merkle Tree Certificates (MTC) for ML-DSA keys.
+                The certificate of an MTC CA is unsigned and must never be sent,
+                so mod_md writes the leaf certificate alone to
+                <code>mtc-pubcert.<var>type</var>.pem</code> in the domain
+                directory and installs that file as the server certificate.
             </p>
             <example><title>Example</title>
                 <highlight language="config">
