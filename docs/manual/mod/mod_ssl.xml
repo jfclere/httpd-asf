@@ -1163,9 +1163,12 @@ A file without any <code>CERTIFICATE PROPERTIES</code> block is also accepted
 when its first certificate is a Merkle Tree Certificate, that is when its
 issuer is a trust anchor identifier: the certificate file as an ACME client
 such as certbot or <module>mod_md</module> stores it. The trust anchor
-identifier is then taken from the issuer, only that first certificate is
-served, and any further certificate in the file (the unsigned Merkle Tree
-CA certificate, which must not be sent) is ignored.</p>
+identifier, the CA ID, is then taken from the issuer, only that first
+certificate is served, and any further certificate in the file (the unsigned
+Merkle Tree CA certificate, which must not be sent) is ignored. Besides the CA
+ID itself, the certificate is also selected by the landmark groups of that CA
+(<code><var>CA ID</var>.2.<var>log</var>.<var>landmark</var></code>), which is
+what clients such as Chrome advertise.</p>
 
 <p>
 Each chain is installed as an additional credential which is sent only when

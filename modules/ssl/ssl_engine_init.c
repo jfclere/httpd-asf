@@ -2256,14 +2256,73 @@ static int ssl_tai_from_issuer(X509 *cert, const unsigned char **id)
     return len;
 }
 
+/* Size of the CertificatePropertyList built by ssl_tai_props() */
+#define MODSSL_TAI_PROPS_MAX (2 + 4 + TLSEXT_TRUST_ANCHOR_ID_MAX_LEN \
+                              + 7 + 2 * TLSEXT_TRUST_ANCHOR_ID_MAX_LEN + 6)
+
+/*
+ * Build the CertificatePropertyList of a standalone Merkle Tree Certificate
+ * whose issuer is the CA ID id: the trust_anchor_id (type 0) id, and the
+ * trust_anchor_groups (type 1) pattern caID.2.{0-}.{0-}, which
+ * draft-ietf-plants-merkle-tree-certs section 8.1 recommends so that the
+ * landmark groups clients advertise (caID.2.N.L) select the certificate.
+ * In a pattern every component is a min and a max, a max of infinity being
+ * the single byte 0x80.  Returns the length, or 0 for an invalid id.
+ */
+static int ssl_tai_props(unsigned char *props, const unsigned char *id, int id_len)
+{
+    unsigned char pattern[2 * TLSEXT_TRUST_ANCHOR_ID_MAX_LEN + 6];
+    int i, start, plen = 0, n = 0, list_len;
+
+    if (id_len < 1 || id_len > TLSEXT_TRUST_ANCHOR_ID_MAX_LEN
+        || (id[id_len - 1] & 0x80))     /* must end a base-128 component */
+        return 0;
+    for (i = 0, start = 0; i < id_len; i++) {
+        if (!(id[i] & 0x80)) {          /* last byte of a component */
+            memcpy(pattern + plen, id + start, (size_t)(i + 1 - start));
+            plen += i + 1 - start;
+            memcpy(pattern + plen, id + start, (size_t)(i + 1 - start));
+            plen += i + 1 - start;
+            start = i + 1;
+        }
+    }
+    pattern[plen++] = 0x02;             /* landmarkGroups(2) */
+    pattern[plen++] = 0x02;
+    pattern[plen++] = 0x00;             /* log number {0-} */
+    pattern[plen++] = 0x80;
+    pattern[plen++] = 0x00;             /* landmark number {0-} */
+    pattern[plen++] = 0x80;
+
+    list_len = 4 + id_len + 4 + 3 + plen;
+    props[n++] = (unsigned char)(list_len >> 8);
+    props[n++] = (unsigned char)list_len;
+    props[n++] = 0;                     /* trust_anchor_id */
+    props[n++] = 0;
+    props[n++] = (unsigned char)(id_len >> 8);
+    props[n++] = (unsigned char)id_len;
+    memcpy(props + n, id, (size_t)id_len);
+    n += id_len;
+    props[n++] = 0;                     /* trust_anchor_groups */
+    props[n++] = 1;
+    props[n++] = (unsigned char)((3 + plen) >> 8);
+    props[n++] = (unsigned char)(3 + plen);
+    props[n++] = (unsigned char)((1 + plen) >> 8);
+    props[n++] = (unsigned char)(1 + plen);
+    props[n++] = (unsigned char)plen;
+    memcpy(props + n, pattern, (size_t)plen);
+    n += plen;
+    return n;
+}
+
 /*
  * Open the SSLTAIChainFile for SSL_parse_certificates_with_properties().
  * A file with CERTIFICATE PROPERTIES blocks is used as it is.  A file without
  * any, such as a Merkle Tree Certificate as an ACME CA delivers it (certbot,
  * mod_md), is accepted when its first certificate's issuer is a trust anchor
  * ID: that leaf alone is returned, decorated with a CERTIFICATE PROPERTIES
- * block carrying the issuer as its trust_anchor_id.  Any further certificates
- * (the CA certificate of an MTC, which must not be sent) are dropped.
+ * block carrying the issuer as its trust_anchor_id and the matching landmark
+ * group pattern (see ssl_tai_props()).  Any further certificates (the CA
+ * certificate of an MTC, which must not be sent) are dropped.
  */
 static BIO *ssl_tai_chain_open(server_rec *s, const char *file)
 {
@@ -2271,9 +2330,9 @@ static BIO *ssl_tai_chain_open(server_rec *s, const char *file)
     char *name = NULL, *header = NULL;
     unsigned char *data = NULL, *leaf = NULL;
     long len = 0, leaf_len = 0;
-    int has_props = 0, id_len;
+    int has_props = 0, id_len, props_len = 0;
     const unsigned char *id, *p;
-    unsigned char props[6 + TLSEXT_TRUST_ANCHOR_ID_MAX_LEN];
+    unsigned char props[MODSSL_TAI_PROPS_MAX];
     X509 *cert = NULL;
 
     if ((in = BIO_new_file(file, "r")) == NULL)
@@ -2306,7 +2365,8 @@ static BIO *ssl_tai_chain_open(server_rec *s, const char *file)
 
     p = leaf;
     if ((cert = d2i_X509(NULL, &p, leaf_len)) == NULL
-        || (id_len = ssl_tai_from_issuer(cert, &id)) == 0) {
+        || (id_len = ssl_tai_from_issuer(cert, &id)) == 0
+        || (props_len = ssl_tai_props(props, id, id_len)) == 0) {
         ap_log_error(APLOG_MARK, APLOG_EMERG, 0, s, APLOGNO()
                      "SSLTAIChainFile %s has no CERTIFICATE PROPERTIES block "
                      "and its certificate is not issued under a trust anchor "
@@ -2314,17 +2374,8 @@ static BIO *ssl_tai_chain_open(server_rec *s, const char *file)
         goto out;
     }
 
-    /* CertificatePropertyList: one trust_anchor_id (type 0) property */
-    props[0] = (unsigned char)((4 + id_len) >> 8);
-    props[1] = (unsigned char)(4 + id_len);
-    props[2] = 0;
-    props[3] = 0;
-    props[4] = (unsigned char)(id_len >> 8);
-    props[5] = (unsigned char)id_len;
-    memcpy(props + 6, id, (size_t)id_len);
-
     if ((out = BIO_new(BIO_s_mem())) == NULL
-        || !PEM_write_bio(out, "CERTIFICATE PROPERTIES", "", props, 6 + id_len)
+        || !PEM_write_bio(out, "CERTIFICATE PROPERTIES", "", props, props_len)
         || !PEM_write_bio(out, "CERTIFICATE", "", leaf, leaf_len)) {
         BIO_free(out);
         out = NULL;
@@ -2332,7 +2383,8 @@ static BIO *ssl_tai_chain_open(server_rec *s, const char *file)
     }
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s, APLOGNO()
                  "SSLTAIChainFile %s: no CERTIFICATE PROPERTIES block, using "
-                 "the trust anchor ID of the certificate's issuer", file);
+                 "the trust anchor ID of the certificate's issuer and its "
+                 "landmark groups", file);
 
 out:
     X509_free(cert);

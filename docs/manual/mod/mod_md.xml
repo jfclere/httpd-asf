@@ -787,10 +787,17 @@ MDPrivateKeys secp256r1 rsa3072
                 named after the type, for example <code>privkey.mldsa65.pem</code>.
             </p><p>
                 Some CAs issue Merkle Tree Certificates (MTC) for ML-DSA keys.
-                The certificate of an MTC CA is unsigned and must never be sent,
-                so mod_md writes the leaf certificate alone to
-                <code>mtc-pubcert.<var>type</var>.pem</code> in the domain
-                directory and installs that file as the server certificate.
+                Only clients that request the trust anchor of such a certificate
+                can verify it, and the certificate of an MTC CA is unsigned and
+                must never be sent. mod_md therefore does not install an MTC as a
+                server certificate. Serve <code>pubcert.<var>type</var>.pem</code>
+                and <code>privkey.<var>type</var>.pem</code> from the domain
+                directory with
+                <directive module="mod_ssl">SSLTAIChainFile</directive> and
+                <directive module="mod_ssl">SSLTAIKeyFile</directive>, and add
+                another key type, for example with
+                <directive module="mod_md">MDCertificateAuthorityForKey</directive>,
+                for the other clients.
             </p>
             <example><title>Example</title>
                 <highlight language="config">
