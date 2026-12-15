@@ -1201,32 +1201,13 @@ static apr_status_t get_certificates(server_rec *s, apr_pool_t *p, int fallback,
     }
     else {
         md_pkey_spec_t *spec;
-        const md_pubcert_t *pubcert;
-        int is_mtc, mtc_count = 0;
 
+        /* A Merkle Tree Certificate is handed over like any other: mod_ssl
+         * recognizes it and installs it as a trust anchor credential. */
         for (i = 0; i < md_cert_count(md); ++i) {
             spec = md_pkeys_spec_get(md->pks, i);
             rv = md_reg_get_cred_files(&keyfile, &chainfile, reg, MD_SG_DOMAINS, md, spec, p);
-            is_mtc = (APR_SUCCESS == rv
-                      && APR_SUCCESS == md_reg_get_pubcert(&pubcert, reg, md, i, p)
-                      && pubcert->certs->nelts > 0
-                      && md_cert_is_mtc(APR_ARRAY_IDX(pubcert->certs, 0, const md_cert_t*)));
-            if (is_mtc) {
-                /* A Merkle Tree Certificate is no regular server certificate:
-                 * it is only sent to clients that request its trust anchor, and
-                 * never with its (unsigned) CA certificate. mod_ssl serves it
-                 * from SSLTAIChainFile, deriving the trust anchor ID and group
-                 * pattern from the issuer, so leave the regular certificates
-                 * to the other key types. */
-                ap_log_error(APLOG_MARK, APLOG_INFO, 0, s, APLOGNO()
-                             "%s: %s certificate is a Merkle Tree Certificate, not "
-                             "installed as a server certificate for %s; serve it with "
-                             "\"SSLTAIChainFile %s\" and \"SSLTAIKeyFile %s\"",
-                             md->name, md_pkey_spec_name(spec), s->server_hostname,
-                             chainfile, keyfile);
-                ++mtc_count;
-            }
-            else if (APR_SUCCESS == rv) {
+            if (APR_SUCCESS == rv) {
                 APR_ARRAY_PUSH(key_files, const char*) = keyfile;
                 APR_ARRAY_PUSH(chain_files, const char*) = chainfile;
             }
@@ -1251,14 +1232,6 @@ static apr_status_t get_certificates(server_rec *s, apr_pool_t *p, int fallback,
                  * virtual host that is not intended to be served here. */
                 char *kfn, *cfn;
 
-                if (mtc_count > 0) {
-                    ap_log_error(APLOG_MARK, APLOG_WARNING, 0, s, APLOGNO()
-                                 "%s: only Merkle Tree Certificates are available for "
-                                 "server %s; add a key type for clients that do not "
-                                 "request their trust anchor, e.g. \"MDPrivateKeys "
-                                 "mldsa65 rsa2048\" with MDCertificateAuthorityForKey",
-                                 md->name, s->server_hostname);
-                }
                 store = md_reg_store_get(reg);
                 assert(store);
 

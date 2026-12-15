@@ -2401,11 +2401,85 @@ out:
  * order is the preference order.  The SSLCertificateFile certificates remain
  * the fallback for clients that request none of the trust anchors.
  */
-static apr_status_t ssl_init_server_tai_credentials(server_rec *s,
-                                                    modssl_ctx_t *mctx)
+/*
+ * Is the first certificate in file a Merkle Tree Certificate, that is, is its
+ * issuer a trust anchor ID?
+ */
+static int ssl_file_is_mtc(const char *file)
 {
-    const char *chains = mctx->pks->tai_chain_file;
-    const char *keys = mctx->pks->tai_key_file;
+    BIO *in;
+    X509 *cert = NULL;
+    const unsigned char *id;
+    int is_mtc = 0;
+
+    if ((in = BIO_new_file(file, "r")) != NULL) {
+        if ((cert = PEM_read_bio_X509(in, NULL, NULL, NULL)) != NULL)
+            is_mtc = ssl_tai_from_issuer(cert, &id) > 0;
+        X509_free(cert);
+        BIO_free(in);
+    }
+    ERR_clear_error();
+    return is_mtc;
+}
+
+/*
+ * Take the Merkle Tree Certificates out of the server's certificate files,
+ * whether configured with SSLCertificateFile or added by another module such
+ * as mod_md, and return them with their keys.  Such a certificate is no
+ * regular server certificate: it is installed as a trust anchor credential,
+ * as with SSLTAIChainFile, and only sent to clients that request its trust
+ * anchor, never with its (unsigned) CA certificate.
+ */
+static void ssl_split_mtc_files(server_rec *s, apr_pool_t *p,
+                                modssl_pk_server_t *pks,
+                                apr_array_header_t **pmtc_certs,
+                                apr_array_header_t **pmtc_keys)
+{
+    apr_array_header_t *certs, *keys;
+    const char *certfile, *keyfile;
+    int i;
+
+    *pmtc_certs = apr_array_make(p, 1, sizeof(const char *));
+    *pmtc_keys = apr_array_make(p, 1, sizeof(const char *));
+    certs = apr_array_make(p, pks->cert_files->nelts, sizeof(const char *));
+    keys = apr_array_make(p, pks->cert_files->nelts, sizeof(const char *));
+
+    for (i = 0; i < pks->cert_files->nelts; i++) {
+        certfile = APR_ARRAY_IDX(pks->cert_files, i, const char *);
+        /* as in ssl_init_server_certs(): a missing key is in the cert file */
+        keyfile = (i < pks->key_files->nelts)?
+                  APR_ARRAY_IDX(pks->key_files, i, const char *) : certfile;
+        if (!modssl_is_engine_id(certfile) && !modssl_is_engine_id(keyfile)
+            && ssl_file_is_mtc(certfile)) {
+            APR_ARRAY_PUSH(*pmtc_certs, const char *) = certfile;
+            APR_ARRAY_PUSH(*pmtc_keys, const char *) = keyfile;
+            ap_log_error(APLOG_MARK, APLOG_INFO, 0, s, APLOGNO()
+                         "%s is a Merkle Tree Certificate, installed as a "
+                         "trust anchor credential", certfile);
+        }
+        else {
+            APR_ARRAY_PUSH(certs, const char *) = certfile;
+            APR_ARRAY_PUSH(keys, const char *) = keyfile;
+        }
+    }
+
+    if ((*pmtc_certs)->nelts > 0) {
+        pks->cert_files = certs;
+        pks->key_files = keys;
+        if (certs->nelts == 0) {
+            ap_log_error(APLOG_MARK, APLOG_WARNING, 0, s, APLOGNO()
+                         "%s has only Merkle Tree Certificates; configure a "
+                         "regular certificate for clients that do not request "
+                         "their trust anchor", ssl_util_vhostid(p, s));
+        }
+    }
+}
+
+static apr_status_t ssl_init_server_tai_credentials(server_rec *s,
+                                                    modssl_ctx_t *mctx,
+                                                    const char *chains,
+                                                    const char *keys)
+{
     STACK_OF(EVP_PKEY) *pkeys = NULL;
     STACK_OF(SSL_CREDENTIAL) *creds = NULL;
     BIO *in = NULL;
@@ -2419,8 +2493,8 @@ static apr_status_t ssl_init_server_tai_credentials(server_rec *s,
             || (in = BIO_new_file(keys, "r")) == NULL
             || !SSL_parse_private_keys(in, pkeys)) {
             ap_log_error(APLOG_MARK, APLOG_EMERG, 0, s, APLOGNO()
-                         "Unable to load the SSLTAIKeyFile keys from %s",
-                         keys);
+                         "Unable to load the trust anchor credential keys "
+                         "from %s", keys);
             goto out;
         }
         BIO_free(in);
@@ -2431,8 +2505,8 @@ static apr_status_t ssl_init_server_tai_credentials(server_rec *s,
         || (in = ssl_tai_chain_open(s, chains)) == NULL
         || !SSL_parse_certificates_with_properties(in, pkeys, creds)) {
         ap_log_error(APLOG_MARK, APLOG_EMERG, 0, s, APLOGNO()
-                     "Unable to load the SSLTAIChainFile chains from %s",
-                     chains);
+                     "Unable to load the trust anchor credential chains "
+                     "from %s", chains);
         goto out;
     }
 
@@ -3393,6 +3467,10 @@ static apr_status_t ssl_init_server_ctx(server_rec *s,
     SSL_CONF_CTX *cctx = sc->server->ssl_ctx_config;
     int i;
 #endif
+#ifdef HAVE_OPENSSL_TAI
+    apr_array_header_t *mtc_certs, *mtc_keys;
+    int k;
+#endif
     int n;
 
     /*
@@ -3429,6 +3507,11 @@ static apr_status_t ssl_init_server_ctx(server_rec *s,
         sc->server->cert_chain = NULL;
     }
 
+#ifdef HAVE_OPENSSL_TAI
+    /* Merkle Tree Certificates among them become trust anchor credentials */
+    ssl_split_mtc_files(s, p, pks, &mtc_certs, &mtc_keys);
+#endif
+
     if ((rv = ssl_init_ctx(s, p, ptemp, sc->server)) != APR_SUCCESS) {
         return rv;
     }
@@ -3453,7 +3536,17 @@ static apr_status_t ssl_init_server_ctx(server_rec *s,
 
 #ifdef HAVE_OPENSSL_TAI
     if (pks->tai_chain_file) {
-        if ((rv = ssl_init_server_tai_credentials(s, sc->server))
+        if ((rv = ssl_init_server_tai_credentials(s, sc->server,
+                                                  pks->tai_chain_file,
+                                                  pks->tai_key_file))
+            != APR_SUCCESS) {
+            return rv;
+        }
+    }
+    for (k = 0; k < mtc_certs->nelts; k++) {
+        if ((rv = ssl_init_server_tai_credentials(s, sc->server,
+                         APR_ARRAY_IDX(mtc_certs, k, const char *),
+                         APR_ARRAY_IDX(mtc_keys, k, const char *)))
             != APR_SUCCESS) {
             return rv;
         }

@@ -194,10 +194,6 @@ apr_status_t md_cert_chain_read_http(struct apr_array_header_t *chain,
 md_cert_state_t md_cert_state_get(const md_cert_t *cert);
 int md_cert_is_valid_now(const md_cert_t *cert);
 int md_cert_has_expired(const md_cert_t *cert);
-/* Is the certificate a Merkle Tree Certificate (its signature an MTC proof)?
- * Such a certificate is no regular server certificate: it is served only to
- * clients that request its trust anchor (mod_ssl SSLTAIChainFile). */
-int md_cert_is_mtc(const md_cert_t *cert);
 int md_cert_covers_domain(md_cert_t *cert, const char *domain_name);
 int md_cert_covers_md(md_cert_t *cert, const struct md_t *md);
 int md_cert_must_staple(const md_cert_t *cert);

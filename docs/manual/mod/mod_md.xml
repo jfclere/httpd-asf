@@ -789,13 +789,10 @@ MDPrivateKeys secp256r1 rsa3072
                 Some CAs issue Merkle Tree Certificates (MTC) for ML-DSA keys.
                 Only clients that request the trust anchor of such a certificate
                 can verify it, and the certificate of an MTC CA is unsigned and
-                must never be sent. mod_md therefore does not install an MTC as a
-                server certificate. Serve <code>pubcert.<var>type</var>.pem</code>
-                and <code>privkey.<var>type</var>.pem</code> from the domain
-                directory with
-                <directive module="mod_ssl">SSLTAIChainFile</directive> and
-                <directive module="mod_ssl">SSLTAIKeyFile</directive>, and add
-                another key type, for example with
+                must never be sent. <module>mod_ssl</module> recognizes such a
+                certificate and installs it as a trust anchor credential, which
+                is only sent to clients that request its trust anchor; no further
+                configuration is needed. Add another key type, for example with
                 <directive module="mod_md">MDCertificateAuthorityForKey</directive>,
                 for the other clients.
             </p>

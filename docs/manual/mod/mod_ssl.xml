@@ -1171,6 +1171,14 @@ ID itself, the certificate is also selected by the landmark groups of that CA
 what clients such as Chrome advertise.</p>
 
 <p>
+The same applies to a Merkle Tree Certificate configured with
+<directive module="mod_ssl">SSLCertificateFile</directive> or provided by
+another module such as <module>mod_md</module>: it is recognized by its issuer
+and installed as a trust anchor credential with its key, instead of as a
+regular server certificate. <directive>SSLTAIChainFile</directive> is only
+needed for files with their own <code>CERTIFICATE PROPERTIES</code> blocks.</p>
+
+<p>
 Each chain is installed as an additional credential which is sent only when
 the client lists its trust anchor in the <code>trust_anchors</code> extension
 of its TLS 1.3 ClientHello. This is how Merkle Tree Certificates

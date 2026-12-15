@@ -1408,22 +1408,6 @@ int md_certs_are_equal(const md_cert_t *a, const md_cert_t *b)
     return X509_cmp(a->x509, b->x509) == 0;
 }
 
-int md_cert_is_mtc(const md_cert_t *cert)
-{
-    const X509_ALGOR *alg = NULL;
-    const ASN1_OBJECT *obj = NULL;
-    char oid[64];
-
-    if (!cert || !cert->x509) return 0;
-    X509_get0_signature(NULL, &alg, cert->x509);
-    if (!alg) return 0;
-    X509_ALGOR_get0(&obj, NULL, NULL, alg);
-    if (!obj || OBJ_obj2txt(oid, sizeof(oid), obj, 1) <= 0) return 0;
-    /* id-alg-mtcProof (IANA), or the draft experimental OID */
-    return !strcmp("1.3.6.1.5.5.7.6.67", oid)
-           || !strcmp("1.3.6.1.4.1.44363.47.0", oid);
-}
-
 int md_cert_is_valid_now(const md_cert_t *cert)
 {
 #if OPENSSL_VERSION_NUMBER >= 0x40000000L
