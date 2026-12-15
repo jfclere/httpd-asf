@@ -46,8 +46,21 @@ typedef struct md_acme_driver_t {
     
     const char *csr_der_64;
     apr_interval_time_t cert_poll_timeout;
-    
+
+    /* While a key type with its own CA (MDCertificateAuthorityForKey) is
+     * processed, acme and md are replaced by a session with that CA and
+     * a copy of md with ca_effective set to it. */
+    int key_ca;                      /* != 0 while a key type with its own CA is processed */
+    md_acme_t *main_acme;            /* the session with the MD's CA, while key_ca */
+    md_t *main_md;                   /* the staged MD, while key_ca */
+    const char *acct_fn;             /* file name of the staged account */
+    const char *acct_key_fn;         /* file name of the staged account key */
+
 } md_acme_driver_t;
+
+/* File names of an account staged for a key type with its own CA */
+#define MD_FN_KEY_ACCOUNT(p, key)   apr_pstrcat((p), "account.", (key), ".json", NULL)
+#define MD_FN_KEY_ACCT_KEY(p, key)  apr_pstrcat((p), "account.", (key), ".pem", NULL)
 
 apr_status_t md_acme_drive_set_acct(struct md_proto_driver_t *d, 
                                     struct md_result_t *result);

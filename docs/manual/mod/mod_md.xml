@@ -470,6 +470,53 @@ MDCertificateAuthority https://acme-staging-v02.api.letsencrypt.org/directory
     </directivesynopsis>
 
     <directivesynopsis>
+        <name>MDCertificateAuthorityForKey</name>
+        <description>The URL(s) of the ACME Certificate Authority to use for one private key type.</description>
+        <syntax>MDCertificateAuthorityForKey <var>type</var> <var>url</var> [ <var>url</var> ... ]</syntax>
+        <contextlist>
+            <context>server config</context>
+        </contextlist>
+        <usage>
+            <p>
+                Obtain the certificate for the private key <var>type</var> from
+                another CA than the one configured with
+                <directive module="mod_md">MDCertificateAuthority</directive>.
+                The <var>type</var> is written as in
+                <directive module="mod_md">MDPrivateKeys</directive>, for example
+                'rsa2048', 'secp384r1' or 'mldsa65'. The URLs take the same values
+                as for <directive module="mod_md">MDCertificateAuthority</directive>,
+                and several URLs are tried in a round-robin fashion after a number
+                of failures in the same way.
+            </p><p>
+                Key types without such a directive use
+                <directive module="mod_md">MDCertificateAuthority</directive>.
+                Repeat the directive for several key types. A second directive
+                for the same key type replaces the first one.
+            </p><p>
+                All other settings of the domain, for example
+                <directive module="mod_md">MDContactEmail</directive>,
+                <directive module="mod_md">MDCertificateAgreement</directive>,
+                <directive module="mod_md">MDExternalAccountBinding</directive> and
+                <directive module="mod_md">MDProfile</directive>, apply to every CA.
+                mod_md uses a separate ACME account at each CA. All certificates of
+                a domain are renewed together, when the first of them is due, and
+                are activated together. Renewals triggered by ACME ARI only check
+                the certificates from <directive module="mod_md">MDCertificateAuthority</directive>.
+            </p>
+            <example><title>Merkle Tree Certificate with a classic fallback</title>
+                <highlight language="config">
+&lt;MDomain example.org&gt;
+    MDPrivateKeys mldsa65 rsa2048
+    MDCertificateAuthority https://acme.mtc.digicert.dev/directory
+    MDCertificateAuthorityForKey rsa2048 letsencrypt
+    MDCertificateAgreement accepted
+&lt;/MDomain&gt;
+                </highlight>
+            </example>
+        </usage>
+    </directivesynopsis>
+
+    <directivesynopsis>
         <name>MDCertificateProtocol</name>
         <description>The protocol to use with the Certificate Authority.</description>
         <syntax>MDCertificateProtocol <var>protocol</var></syntax>

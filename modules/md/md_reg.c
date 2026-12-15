@@ -203,6 +203,25 @@ static apr_status_t check_values(md_reg_t *reg, apr_pool_t *p, const md_t *md, i
             }
         }
     }
+
+    if ((MD_UPD_CA_URL & fields) && md->key_cas) {
+        const md_key_ca_t *kca;
+        const char *url;
+        int i, j;
+        for (i = 0; i < md->key_cas->nelts; ++i) {
+            kca = APR_ARRAY_IDX(md->key_cas, i, const md_key_ca_t*);
+            for (j = 0; j < kca->urls->nelts; ++j) {
+                url = APR_ARRAY_IDX(kca->urls, j, const char*);
+                rv = md_util_abs_uri_check(p, url, &err);
+                if (err) {
+                    md_log_perror(MD_LOG_MARK, MD_LOG_ERR, APR_EINVAL, p,
+                                  "CA url for %s %s keys invalid (%s): %s",
+                                  md->name, kca->key, err, url);
+                    return APR_EINVAL;
+                }
+            }
+        }
+    }
     
     if ((MD_UPD_CA_PROTO & fields) && md->ca_proto) { /* setting to empty is ok */
         /* Do we want to restrict this to "known" protocols? */
@@ -488,6 +507,7 @@ static apr_status_t p_md_update(void *baton, apr_pool_t *p, apr_pool_t *ptemp, v
     if (MD_UPD_CA_URL & fields) {
         nmd->ca_urls = (updates->ca_urls?
                         apr_array_copy(p, updates->ca_urls) : NULL);
+        nmd->key_cas = md_key_cas_clone(p, updates->key_cas);
         md_log_perror(MD_LOG_MARK, MD_LOG_TRACE1, 0, ptemp, "update ca url: %s", name);
     }
     if (MD_UPD_CA_PROTO & fields) {
@@ -997,6 +1017,7 @@ apr_status_t md_reg_sync_finish(md_reg_t *reg, md_t *md, apr_pool_t *p, apr_pool
         /* if everything remains the same, spare the write back */
         if (!MD_VAL_UPDATE(md, old, state)
             && md_array_str_eq(md->ca_urls, old->ca_urls, 0)
+            && md_key_cas_eq(md->key_cas, old->key_cas)
             && !MD_SVAL_UPDATE(md, old, ca_proto)
             && !MD_SVAL_UPDATE(md, old, ca_agreement)
             && !MD_VAL_UPDATE(md, old, transitive)

@@ -45,15 +45,17 @@
 /**************************************************************************************************/
 /* account setup */
 
-static apr_status_t use_staged_acct(md_acme_t *acme, struct md_store_t *store,
+static apr_status_t use_staged_acct(md_acme_driver_t *ad, struct md_store_t *store,
                                     const md_t *md, apr_pool_t *p)
 {
+    md_acme_t *acme = ad->acme;
     md_acme_acct_t *acct;
     md_pkey_t *pkey;
     apr_status_t rv;
-    
-    if (APR_SUCCESS == (rv = md_acme_acct_load(&acct, &pkey, store, 
-                                               MD_SG_STAGING, md->name, acme->p))) {
+
+    if (APR_SUCCESS == (rv = md_acme_acct_load_as(&acct, &pkey, store, MD_SG_STAGING,
+                                                  md->name, ad->acct_fn, ad->acct_key_fn,
+                                                  acme->p))) {
         acme->acct_id = NULL;
         acme->acct = acct;
         acme->acct_key = pkey;
@@ -62,17 +64,18 @@ static apr_status_t use_staged_acct(md_acme_t *acme, struct md_store_t *store,
     return rv;
 }
 
-static apr_status_t save_acct_staged(md_acme_t *acme, md_store_t *store, 
+static apr_status_t save_acct_staged(md_acme_driver_t *ad, md_store_t *store,
                                      const char *md_name, apr_pool_t *p)
 {
+    md_acme_t *acme = ad->acme;
     md_json_t *jacct;
     apr_status_t rv;
-    
+
     jacct = md_acme_acct_to_json(acme->acct, p);
-    
-    rv = md_store_save(store, p, MD_SG_STAGING, md_name, MD_FN_ACCOUNT, MD_SV_JSON, jacct, 0);
+
+    rv = md_store_save(store, p, MD_SG_STAGING, md_name, ad->acct_fn, MD_SV_JSON, jacct, 0);
     if (APR_SUCCESS == rv) {
-        rv = md_store_save(store, p, MD_SG_STAGING, md_name, MD_FN_ACCT_KEY, 
+        rv = md_store_save(store, p, MD_SG_STAGING, md_name, ad->acct_key_fn,
                            MD_SV_PKEY, acme->acct_key, 0);
     }
     return rv;
@@ -89,7 +92,7 @@ apr_status_t md_acme_drive_set_acct(md_proto_driver_t *d, md_result_t *result)
     md_acme_clear_acct(ad->acme);
     
     /* Do we have a staged (modified) account? */
-    if (APR_SUCCESS == (rv = use_staged_acct(ad->acme, d->store, md, d->p))) {
+    if (APR_SUCCESS == (rv = use_staged_acct(ad, d->store, md, d->p))) {
         md_log_perror(MD_LOG_MARK, MD_LOG_DEBUG, rv, d->p, "re-using staged account");
     }
     else if (!APR_STATUS_IS_ENOENT(rv)) {
@@ -180,13 +183,15 @@ apr_status_t md_acme_drive_set_acct(md_proto_driver_t *d, md_result_t *result)
     }
     
 leave:
-    /* Persist MD changes in STAGING, so we pick them up on next run */
-    if (APR_SUCCESS == rv && update_md) {
+    /* Persist MD changes in STAGING, so we pick them up on next run. For a
+     * key type with its own CA, ad->md is a temporary copy: its account is
+     * found again by CA url on the next run, so nothing is saved for it. */
+    if (APR_SUCCESS == rv && update_md && !ad->key_ca) {
         rv = md_save(d->store, d->p, MD_SG_STAGING, ad->md, 0);
     }
     /* Persist account changes in STAGING, so we pick them up on next run */
     if (APR_SUCCESS == rv && update_acct) {
-        rv = save_acct_staged(ad->acme, d->store, md->name, d->p);
+        rv = save_acct_staged(ad, d->store, md->name, d->p);
     }
     return rv;
 }
@@ -520,7 +525,9 @@ static apr_status_t acme_driver_preload_init(md_proto_driver_t *d, md_result_t *
     ad->authz_monitor_timeout = apr_time_from_sec(300);
     ad->cert_poll_timeout = apr_time_from_sec(300);
     ad->ca_challenges = apr_array_make(d->p, 3, sizeof(const char*));
-    
+    ad->acct_fn = MD_FN_ACCOUNT;
+    ad->acct_key_fn = MD_FN_ACCT_KEY;
+
     /* We want to obtain credentials (key+certificate) for every key spec in this MD */
     ad->creds = apr_array_make(d->p, md_pkeys_spec_count(d->md->pks), sizeof(md_credentials_t*));
     for (i = 0; i < md_pkeys_spec_count(d->md->pks); ++i) {
@@ -651,6 +658,75 @@ static apr_status_t load_missing_creds(md_proto_driver_t *d)
     return complete? APR_SUCCESS : APR_EAGAIN;
 }
 
+/* Switch to the CA configured for the key type of ad->cred with
+ * MDCertificateAuthorityForKey, if any: open a session with it, use a copy
+ * of the staged MD whose ca_effective is that CA, so accounts are matched
+ * against it, and stage its account under its own file names. */
+static apr_status_t key_ca_enter(md_proto_driver_t *d, md_result_t *result)
+{
+    md_acme_driver_t *ad = d->baton;
+    apr_array_header_t *urls;
+    md_acme_t *acme;
+    md_t *md;
+    const char *url, *key;
+    apr_status_t rv;
+    int idx = 0;
+
+    if (ad->key_ca) return APR_SUCCESS;
+    urls = md_key_ca_urls(ad->md, ad->cred->spec);
+    if (!urls) return APR_SUCCESS;
+
+    /* Several urls are tried round-robin, as for MDCertificateAuthority */
+    if (urls->nelts > 1 && d->retry_failover > 0) {
+        idx = (d->attempt / d->retry_failover) % urls->nelts;
+    }
+    url = APR_ARRAY_IDX(urls, idx, const char*);
+    key = md_pkey_spec_name(ad->cred->spec);
+
+    md_result_activity_printf(result, "Contacting ACME server for %s %s certificate at %s",
+                              d->md->name, key, url);
+    if (APR_SUCCESS != (rv = md_acme_create(&acme, d->p, url,
+                                            ad->md->proxy_url ? ad->md->proxy_url : d->proxy_url,
+                                            ad->md->ca_certs ? ad->md->ca_certs : d->ca_certs,
+                                            ad->md->proxy_ca_certs ? ad->md->proxy_ca_certs : d->proxy_ca_certs))) {
+        md_result_printf(result, rv, "setup ACME communications for %s keys", key);
+        md_result_log(result, MD_LOG_ERR);
+        return rv;
+    }
+    if (APR_SUCCESS != (rv = md_acme_setup(acme, result))) {
+        md_result_log(result, MD_LOG_ERR);
+        return rv;
+    }
+
+    md = md_copy(d->p, ad->md);
+    md->ca_effective = url;
+    md->ca_account = NULL;
+
+    ad->main_acme = ad->acme;
+    ad->main_md = ad->md;
+    ad->acme = acme;
+    ad->md = md;
+    ad->acct_fn = MD_FN_KEY_ACCOUNT(d->p, key);
+    ad->acct_key_fn = MD_FN_KEY_ACCT_KEY(d->p, key);
+    ad->key_ca = 1;
+    md_log_perror(MD_LOG_MARK, MD_LOG_DEBUG, 0, d->p, "%s: using CA %s for %s certificate",
+                  d->md->name, url, key);
+    return APR_SUCCESS;
+}
+
+/* Switch back to the MD's CA after key_ca_enter() */
+static void key_ca_leave(md_acme_driver_t *ad)
+{
+    if (!ad || !ad->key_ca) return;
+    ad->acme = ad->main_acme;
+    ad->md = ad->main_md;
+    ad->main_acme = NULL;
+    ad->main_md = NULL;
+    ad->acct_fn = MD_FN_ACCOUNT;
+    ad->acct_key_fn = MD_FN_ACCT_KEY;
+    ad->key_ca = 0;
+}
+
 static apr_status_t acme_renew(md_proto_driver_t *d, md_result_t *result)
 {
     md_acme_driver_t *ad = d->baton;
@@ -748,7 +824,8 @@ static apr_status_t acme_renew(md_proto_driver_t *d, md_result_t *result)
     }
     
     /* Need to renew */
-    if (!ad->md || !md_array_str_eq(ad->md->ca_urls, d->md->ca_urls, 1)) {
+    if (!ad->md || !md_array_str_eq(ad->md->ca_urls, d->md->ca_urls, 1)
+        || !md_key_cas_eq(ad->md->key_cas, d->md->key_cas)) {
         md_result_activity_printf(result, "Resetting staging for %s", d->md->name);
         /* re-initialize staging */
         md_log_perror(MD_LOG_MARK, MD_LOG_DEBUG, 0, d->p, "%s: setup staging", d->md->name);
@@ -789,7 +866,9 @@ static apr_status_t acme_renew(md_proto_driver_t *d, md_result_t *result)
         for (i = 0; i < ad->creds->nelts; ++i) {
             ad->cred = APR_ARRAY_IDX(ad->creds, i, md_credentials_t*);
             if (!ad->cred->pkey || md_array_is_empty(ad->cred->chain)) {
-                md_result_activity_printf(result, "Driving ACME to renew %s certificate for %s", 
+                rv = key_ca_enter(d, result);
+                if (APR_SUCCESS != rv) goto out;
+                md_result_activity_printf(result, "Driving ACME to renew %s certificate for %s",
                                           md_pkey_spec_name(ad->cred->spec),d->md->name);
                 /* The process of setting up challenges and verifying domain
                  * names differs between ACME versions. */
@@ -858,6 +937,7 @@ static apr_status_t acme_renew(md_proto_driver_t *d, md_result_t *result)
                 
                 /* Clean up the order, so the next pkey spec sets up a new one */
                 md_acme_order_purge(d->store, d->p, MD_SG_STAGING, d->md, d->env);
+                key_ca_leave(ad);
             }
         }
     }
@@ -927,6 +1007,7 @@ ready:
     }
 
 out:
+    key_ca_leave(ad);
     return rv;
 }
 
@@ -1058,7 +1139,55 @@ static apr_status_t acme_preload(md_proto_driver_t *d, md_store_group_t load_gro
             md->ca_account = id;
         }
     }
-    
+
+    /* Key types with their own CA may have staged a new account as well */
+    for (i = 0; i < md_pkeys_spec_count(md->pks); ++i) {
+        const char *key;
+        md_acme_t *acme;
+        md_t *kmd;
+
+        pkspec = md_pkeys_spec_get(md->pks, i);
+        if (!md_key_ca_urls(md, pkspec)) continue;
+        key = md_pkey_spec_name(pkspec);
+        rv = md_acme_acct_load_as(&acct, &acct_key, d->store, MD_SG_STAGING, name,
+                                  MD_FN_KEY_ACCOUNT(d->p, key),
+                                  MD_FN_KEY_ACCT_KEY(d->p, key), d->p);
+        if (APR_STATUS_IS_ENOENT(rv)) {
+            rv = APR_SUCCESS;
+            continue;
+        }
+        else if (APR_SUCCESS != rv) {
+            md_result_printf(result, rv, "loading staged account for %s keys", key);
+            goto leave;
+        }
+
+        md_result_activity_printf(result, "saving staged account for %s keys", key);
+        kmd = md_copy(d->p, md);
+        kmd->ca_effective = acct->ca_url;
+        kmd->ca_account = NULL;
+        id = NULL;
+        rv = md_acme_acct_id_for_md(&id, d->store, MD_SG_ACCOUNTS, kmd, d->p);
+        if (APR_STATUS_IS_ENOENT(rv)) {
+            id = NULL;
+        }
+        else if (APR_SUCCESS != rv) {
+            md_result_set(result, rv, "error searching for existing account by url");
+            goto leave;
+        }
+        if (APR_SUCCESS != (rv = md_acme_create(&acme, d->p, acct->ca_url,
+                                                d->md->proxy_url ? d->md->proxy_url : d->proxy_url,
+                                                d->md->ca_certs ? d->md->ca_certs : d->ca_certs,
+                                                d->md->proxy_ca_certs ? d->md->proxy_ca_certs : d->proxy_ca_certs))) {
+            md_result_set(result, rv, "error setting up acme");
+            goto leave;
+        }
+        if (APR_SUCCESS != (rv = md_acme_acct_save(d->store, d->p, acme, &id, acct, acct_key))) {
+            md_result_printf(result, rv, "error saving account for %s keys", key);
+            goto leave;
+        }
+    }
+    rv = APR_SUCCESS;
+
     md_result_activity_setn(result, "saving staged md/privkey/pubcert");
     if (APR_SUCCESS != (rv = md_save(d->store, d->p, load_group, md, 1))) {
         md_result_set(result, rv, "writing md.json");
@@ -1136,6 +1265,11 @@ static apr_status_t acme_get_ari(md_proto_driver_t *d,
     certs = apr_array_make(d->p, 5, sizeof(md_cert_t*));
     for (i = 0; i < md_pkeys_spec_count(d->md->pks); ++i) {
         const md_pubcert_t *pubcert;
+        /* Certificates from a CA given by MDCertificateAuthorityForKey are
+         * not known to this CA, they renew by MDRenewWindow only. */
+        if (md_key_ca_urls(d->md, md_pkeys_spec_get(d->md->pks, i))) {
+            continue;
+        }
         if (APR_SUCCESS == md_reg_get_pubcert(&pubcert, d->reg, d->md, i, d->p)) {
             cert = APR_ARRAY_IDX(pubcert->certs, 0, const md_cert_t*);
             APR_ARRAY_PUSH(certs, const md_cert_t*) = cert;

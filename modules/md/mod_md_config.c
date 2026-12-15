@@ -113,6 +113,7 @@ static md_srv_conf_t defconf = {
     &def_renew_window,         /* renew window */
     &def_warn_window,          /* warn window */
     NULL,                      /* ca urls */
+    NULL,                      /* ca urls for specific key types */
     NULL,                      /* ca contact (email) */
     MD_PROTO_ACME,             /* ca protocol */
     NULL,                      /* ca agreemnent */
@@ -174,6 +175,7 @@ static void srv_conf_props_clear(md_srv_conf_t *sc)
     sc->renew_window = NULL;
     sc->warn_window = NULL;
     sc->ca_urls = NULL;
+    sc->key_cas = NULL;
     sc->ca_contact = NULL;
     sc->ca_proto = NULL;
     sc->ca_agreement = NULL;
@@ -201,6 +203,7 @@ static void srv_conf_props_copy(md_srv_conf_t *to, const md_srv_conf_t *from)
     to->warn_window = from->warn_window;
     to->renew_window = from->renew_window;
     to->ca_urls = from->ca_urls;
+    to->key_cas = from->key_cas;
     to->ca_contact = from->ca_contact;
     to->ca_proto = from->ca_proto;
     to->ca_agreement = from->ca_agreement;
@@ -228,6 +231,7 @@ static void srv_conf_props_apply(md_t *md, const md_srv_conf_t *from, apr_pool_t
     if (from->renew_window) md->renew_window = from->renew_window;
     if (from->warn_window) md->warn_window = from->warn_window;
     if (from->ca_urls) md->ca_urls = apr_array_copy(p, from->ca_urls);
+    if (from->key_cas) md->key_cas = md_key_cas_clone(p, from->key_cas);
     if (from->ca_proto) md->ca_proto = from->ca_proto;
     if (from->ca_agreement) md->ca_agreement = from->ca_agreement;
     if (from->ca_contact) {
@@ -282,6 +286,7 @@ static void *md_config_merge(apr_pool_t *pool, void *basev, void *addv)
 
     nsc->ca_urls = add->ca_urls? apr_array_copy(pool, add->ca_urls)
                     : (base->ca_urls? apr_array_copy(pool, base->ca_urls) : NULL);
+    nsc->key_cas = add->key_cas? add->key_cas : base->key_cas;
     nsc->ca_contact = add->ca_contact? add->ca_contact : base->ca_contact;
     nsc->ca_proto = add->ca_proto? add->ca_proto : base->ca_proto;
     nsc->ca_agreement = add->ca_agreement? add->ca_agreement : base->ca_agreement;
@@ -539,6 +544,76 @@ static const char *md_config_set_ca(cmd_parms *cmd, void *dc,
         }
         APR_ARRAY_PUSH(sc->ca_urls, const char *) = url;
     }
+    return NULL;
+}
+
+/* Normalize a key type, as given to MDPrivateKeys, to the name used by
+ * md_pkey_spec_name(): "rsa" for any RSA key, "mldsaNN" for ML-DSA and the
+ * curve name for EC keys. Returns NULL for an invalid type. */
+static const char *key_ca_name(apr_pool_t *p, const char *ptype)
+{
+    unsigned int level;
+    const char *s;
+
+    if (!apr_cstr_casecmpn("rsa", ptype, 3)) {
+        for (s = ptype + 3; *s && apr_isdigit(*s); ++s)
+            ;
+        if (!*s) return "rsa";
+    }
+    if (!apr_cstr_casecmp("Default", ptype)) {
+        return "rsa";
+    }
+    if ((level = md_pkey_mldsa_level_parse(ptype))) {
+        return apr_psprintf(p, "mldsa%u", level);
+    }
+    if (!apr_cstr_casecmpn("mldsa", ptype, 5) || !apr_cstr_casecmpn("ml-dsa", ptype, 6)) {
+        return NULL;
+    }
+    return ptype; /* an EC curve name */
+}
+
+static const char *md_config_set_key_ca(cmd_parms *cmd, void *dc,
+                                        int argc, char *const argv[])
+{
+    md_srv_conf_t *sc = md_config_get(cmd->server);
+    apr_array_header_t *key_cas;
+    const md_key_ca_t *old;
+    md_key_ca_t *kca;
+    const char *err, *url;
+    int i;
+
+    (void)dc;
+    if ((err = md_conf_check_location(cmd, MD_LOC_ALL))) {
+        return err;
+    }
+    if (argc < 2) {
+        return "needs a private key type and at least one CA url";
+    }
+    kca = apr_pcalloc(cmd->pool, sizeof(*kca));
+    if (!(kca->key = key_ca_name(cmd->pool, argv[0]))) {
+        return apr_pstrcat(cmd->pool, "unsupported private key type '", argv[0], "'", NULL);
+    }
+    kca->urls = apr_array_make(cmd->pool, argc - 1, sizeof(const char *));
+    for (i = 1; i < argc; ++i) {
+        if (APR_SUCCESS != md_get_ca_url_from_name(&url, cmd->pool, argv[i])) {
+            return url;
+        }
+        APR_ARRAY_PUSH(kca->urls, const char *) = url;
+    }
+
+    /* Build a new list: the old one may be shared with another configuration.
+     * A later directive for the same key type replaces the earlier one. */
+    key_cas = apr_array_make(cmd->pool, 3, sizeof(md_key_ca_t*));
+    if (sc->key_cas) {
+        for (i = 0; i < sc->key_cas->nelts; ++i) {
+            old = APR_ARRAY_IDX(sc->key_cas, i, const md_key_ca_t*);
+            if (apr_strnatcasecmp(old->key, kca->key)) {
+                APR_ARRAY_PUSH(key_cas, const md_key_ca_t*) = old;
+            }
+        }
+    }
+    APR_ARRAY_PUSH(key_cas, md_key_ca_t*) = kca;
+    sc->key_cas = key_cas;
     return NULL;
 }
 
@@ -1464,6 +1539,9 @@ const command_rec md_cmds[] = {
                   "Determines if a configured CA profile is mandatory."),
     AP_INIT_TAKE1("MDRenewViaARI", md_config_set_ari, NULL, RSRC_CONF,
                   "Enable/Disable ACME ARI (RFC 9773) to trigger renewals."),
+    AP_INIT_TAKE_ARGV("MDCertificateAuthorityForKey", md_config_set_key_ca, NULL, RSRC_CONF,
+                  "The URL(s) of the ACME CA to use for one private key type "
+                  "instead of MDCertificateAuthority."),
     AP_INIT_TAKE1(NULL, NULL, NULL, RSRC_CONF, NULL)
 };
 

@@ -199,13 +199,22 @@ apr_status_t md_acme_acct_save(md_store_t *store, apr_pool_t *p, md_acme_t *acme
 }
 
 apr_status_t md_acme_acct_load(md_acme_acct_t **pacct, md_pkey_t **ppkey,
-                               md_store_t *store, md_store_group_t group, 
+                               md_store_t *store, md_store_group_t group,
                                const char *name, apr_pool_t *p)
+{
+    return md_acme_acct_load_as(pacct, ppkey, store, group, name,
+                                MD_FN_ACCOUNT, MD_FN_ACCT_KEY, p);
+}
+
+apr_status_t md_acme_acct_load_as(md_acme_acct_t **pacct, md_pkey_t **ppkey,
+                                  md_store_t *store, md_store_group_t group,
+                                  const char *name, const char *fn_acct,
+                                  const char *fn_key, apr_pool_t *p)
 {
     md_json_t *json;
     apr_status_t rv;
 
-    rv = md_store_load_json(store, group, name, MD_FN_ACCOUNT, &json, p);
+    rv = md_store_load_json(store, group, name, fn_acct, &json, p);
     if (APR_STATUS_IS_ENOENT(rv)) {
         goto out;
     }
@@ -216,7 +225,7 @@ apr_status_t md_acme_acct_load(md_acme_acct_t **pacct, md_pkey_t **ppkey,
     
     rv = md_acme_acct_from_json(pacct, json, p);
     if (APR_SUCCESS == rv) {
-        rv = md_store_load(store, group, name, MD_FN_ACCT_KEY, MD_SV_PKEY, (void**)ppkey, p);
+        rv = md_store_load(store, group, name, fn_key, MD_SV_PKEY, (void**)ppkey, p);
         if (APR_SUCCESS != rv) {
             md_log_perror(MD_LOG_MARK, MD_LOG_DEBUG, rv, p, "loading key: %s", name);
             goto out;

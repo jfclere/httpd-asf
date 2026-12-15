@@ -227,8 +227,93 @@ md_t *md_copy(apr_pool_t *p, const md_t *src)
         }
         md->acme_tls_1_domains = apr_array_copy(p, src->acme_tls_1_domains);
         md->pks = md_pkeys_spec_clone(p, src->pks);
-    }    
-    return md;   
+        md->key_cas = md_key_cas_clone(p, src->key_cas);
+    }
+    return md;
+}
+
+apr_array_header_t *md_key_ca_urls(const md_t *md, const md_pkey_spec_t *spec)
+{
+    const md_key_ca_t *kca;
+    const char *name;
+    int i;
+
+    if (!md->key_cas) return NULL;
+    name = md_pkey_spec_name(spec);
+    for (i = 0; i < md->key_cas->nelts; ++i) {
+        kca = APR_ARRAY_IDX(md->key_cas, i, const md_key_ca_t*);
+        if (!apr_strnatcasecmp(kca->key, name)
+            && kca->urls && kca->urls->nelts > 0) {
+            return kca->urls;
+        }
+    }
+    return NULL;
+}
+
+apr_array_header_t *md_key_cas_clone(apr_pool_t *p, const apr_array_header_t *key_cas)
+{
+    apr_array_header_t *nkey_cas;
+    const md_key_ca_t *kca;
+    md_key_ca_t *nkca;
+    int i;
+
+    if (!key_cas) return NULL;
+    nkey_cas = apr_array_make(p, key_cas->nelts? key_cas->nelts : 1, sizeof(md_key_ca_t*));
+    for (i = 0; i < key_cas->nelts; ++i) {
+        kca = APR_ARRAY_IDX(key_cas, i, const md_key_ca_t*);
+        nkca = apr_pcalloc(p, sizeof(*nkca));
+        nkca->key = apr_pstrdup(p, kca->key);
+        nkca->urls = md_array_str_clone(p, kca->urls);
+        APR_ARRAY_PUSH(nkey_cas, md_key_ca_t*) = nkca;
+    }
+    return nkey_cas;
+}
+
+int md_key_cas_eq(const apr_array_header_t *a, const apr_array_header_t *b)
+{
+    const md_key_ca_t *ka, *kb;
+    int i;
+
+    if (!a || !b) {
+        return (!a || a->nelts == 0) && (!b || b->nelts == 0);
+    }
+    if (a->nelts != b->nelts) return 0;
+    for (i = 0; i < a->nelts; ++i) {
+        ka = APR_ARRAY_IDX(a, i, const md_key_ca_t*);
+        kb = APR_ARRAY_IDX(b, i, const md_key_ca_t*);
+        if (apr_strnatcasecmp(ka->key, kb->key)
+            || !md_array_str_eq(ka->urls, kb->urls, 1)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static apr_status_t key_ca_to_json(void *value, md_json_t *json, apr_pool_t *p, void *baton)
+{
+    const md_key_ca_t *kca = value;
+
+    (void)p;
+    (void)baton;
+    md_json_sets(kca->key, json, MD_KEY_KEY, NULL);
+    md_json_setsa(kca->urls, json, MD_KEY_URLS, NULL);
+    return APR_SUCCESS;
+}
+
+static apr_status_t key_ca_from_json(void **pvalue, md_json_t *json, apr_pool_t *p, void *baton)
+{
+    md_key_ca_t *kca;
+
+    (void)baton;
+    kca = apr_pcalloc(p, sizeof(*kca));
+    kca->key = md_json_dups(p, json, MD_KEY_KEY, NULL);
+    kca->urls = apr_array_make(p, 3, sizeof(const char*));
+    md_json_dupsa(kca->urls, p, json, MD_KEY_URLS, NULL);
+    if (!kca->key || kca->urls->nelts == 0) {
+        return APR_ENOENT; /* skip incomplete entries */
+    }
+    *pvalue = kca;
+    return APR_SUCCESS;
 }
 
 md_t *md_clone(apr_pool_t *p, const md_t *src)
@@ -251,6 +336,7 @@ md_t *md_clone(apr_pool_t *p, const md_t *src)
         if (src->ca_urls) {
             md->ca_urls = md_array_str_clone(p, src->ca_urls);
         }
+        md->key_cas = md_key_cas_clone(p, src->key_cas);
         if (src->ca_effective) md->ca_effective = apr_pstrdup(p, src->ca_effective);
         if (src->ca_account) md->ca_account = apr_pstrdup(p, src->ca_account);
         if (src->ca_agreement) md->ca_agreement = apr_pstrdup(p, src->ca_agreement);
@@ -288,6 +374,10 @@ md_json_t *md_to_json(const md_t *md, apr_pool_t *p)
         md_json_sets(md->ca_effective, json, MD_KEY_CA, MD_KEY_URL, NULL);
         if (md->ca_urls && !apr_is_empty_array(md->ca_urls)) {
             md_json_setsa(md->ca_urls, json, MD_KEY_CA, MD_KEY_URLS, NULL);
+        }
+        if (md->key_cas && !apr_is_empty_array(md->key_cas)) {
+            md_json_seta(md->key_cas, key_ca_to_json, NULL, json,
+                         MD_KEY_CA, MD_KEY_KEY_CAS, NULL);
         }
         md_json_sets(md->ca_agreement, json, MD_KEY_CA, MD_KEY_AGREEMENT, NULL);
         if (!md_pkeys_spec_is_empty(md->pks)) {
@@ -356,6 +446,11 @@ md_t *md_from_json(md_json_t *json, apr_pool_t *p)
             /* compat for old format where we had only a single url */
             md->ca_urls = apr_array_make(p, 5, sizeof(const char*));
             APR_ARRAY_PUSH(md->ca_urls, const char*) = md->ca_effective;
+        }
+        if (md_json_has_key(json, MD_KEY_CA, MD_KEY_KEY_CAS, NULL)) {
+            md->key_cas = apr_array_make(p, 3, sizeof(md_key_ca_t*));
+            md_json_geta(md->key_cas, key_ca_from_json, NULL, json,
+                         MD_KEY_CA, MD_KEY_KEY_CAS, NULL);
         }
         md->ca_agreement = md_json_dups(p, json, MD_KEY_CA, MD_KEY_AGREEMENT, NULL);
         if (md_json_has_key(json, MD_KEY_PKEY, NULL)) {

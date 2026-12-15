@@ -131,8 +131,17 @@ apr_status_t md_acme_acct_save(md_store_t *store, apr_pool_t *p, md_acme_t *acme
 apr_status_t md_acme_acct_deactivate(md_acme_t *acme, apr_pool_t *p);
 
 apr_status_t md_acme_acct_load(struct md_acme_acct_t **pacct, struct md_pkey_t **ppkey,
-                               md_store_t *store, md_store_group_t group, 
+                               md_store_t *store, md_store_group_t group,
                                const char *name, apr_pool_t *p);
+
+/*
+ * Same as md_acme_acct_load(), with the account and key stored under the
+ * file names fn_acct and fn_key instead of MD_FN_ACCOUNT and MD_FN_ACCT_KEY.
+ */
+apr_status_t md_acme_acct_load_as(struct md_acme_acct_t **pacct, struct md_pkey_t **ppkey,
+                                  md_store_t *store, md_store_group_t group,
+                                  const char *name, const char *fn_acct,
+                                  const char *fn_key, apr_pool_t *p);
 
 /*
  * Return != 0 iff the account can be used for the ACME url.

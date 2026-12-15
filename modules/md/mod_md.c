@@ -311,6 +311,9 @@ static void merge_srv_config(md_t *md, md_srv_conf_t *base_sc, apr_pool_t *p)
     if (!md->ca_urls && md->sc->ca_urls) {
         md->ca_urls = apr_array_copy(p, md->sc->ca_urls);
     }
+    if (!md->key_cas && md->sc->key_cas) {
+        md->key_cas = md_key_cas_clone(p, md->sc->key_cas);
+    }
     if (!md->ca_proto) {
         md->ca_proto = md_config_gets(md->sc, MD_CONFIG_CA_PROTO);
     }
@@ -367,6 +370,25 @@ static void merge_srv_config(md_t *md, md_srv_conf_t *base_sc, apr_pool_t *p)
     }
     if (md->ari_renewals < 0) {
         md->ari_renewals = md_config_geti(md->sc, MD_CONFIG_ARI_RENEWALS);
+    }
+    if (md->key_cas) {
+        const md_key_ca_t *kca;
+        int i, j, found;
+
+        for (i = 0; i < md->key_cas->nelts; ++i) {
+            kca = APR_ARRAY_IDX(md->key_cas, i, const md_key_ca_t*);
+            found = md_pkeys_spec_is_empty(md->pks) && !apr_strnatcasecmp("rsa", kca->key);
+            for (j = 0; !found && j < md_pkeys_spec_count(md->pks); ++j) {
+                found = !apr_strnatcasecmp(kca->key,
+                    md_pkey_spec_name(md_pkeys_spec_get(md->pks, j)));
+            }
+            if (!found) {
+                ap_log_error(APLOG_MARK, APLOG_WARNING, 0, md->sc->s, APLOGNO()
+                             "%s: MDCertificateAuthorityForKey %s is ignored, "
+                             "MDPrivateKeys has no such key type",
+                             md->name, kca->key);
+            }
+        }
     }
 }
 

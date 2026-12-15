@@ -71,6 +71,15 @@ typedef enum {
     MD_RENEW_ALWAYS,                /* always renewed by httpd, even if not necessary */
 } md_renew_mode_t;
 
+/**
+ * The CA URLs to use for one private key type instead of the MD's ca_urls,
+ * configured with MDCertificateAuthorityForKey.
+ */
+typedef struct md_key_ca_t {
+    const char *key;                /* key type as returned by md_pkey_spec_name() */
+    struct apr_array_header_t *urls; /* urls of CAs, tried round-robin on failures */
+} md_key_ca_t;
+
 typedef struct md_t md_t;
 struct md_t {
     const char *name;               /* unique name of this MD */
@@ -83,6 +92,7 @@ struct md_t {
     
     const char *ca_proto;           /* protocol used vs CA (e.g. ACME) */
     struct apr_array_header_t *ca_urls; /* urls of CAs */
+    struct apr_array_header_t *key_cas; /* md_key_ca_t*, CAs for specific key types, or NULL */
     const char *ca_effective;       /* url of CA used */
     const char *ca_account;         /* account used at CA */
     const char *ca_agreement;       /* accepted agreement uri between CA and user */
@@ -166,6 +176,7 @@ struct md_t {
 #define MD_KEY_ISSUER_NAME      "issuer-name"
 #define MD_KEY_ISSUER_URI       "issuer-uri"
 #define MD_KEY_KEY              "key"
+#define MD_KEY_KEY_CAS          "key-cas"
 #define MD_KEY_KID              "kid"
 #define MD_KEY_KEYAUTHZ         "keyAuthorization"
 #define MD_KEY_LAST             "last"
@@ -302,6 +313,24 @@ md_t *md_clone(apr_pool_t *p, const md_t *src);
  * Shallow copy an md record into another pool.
  */
 md_t *md_copy(apr_pool_t *p, const md_t *src);
+
+/**
+ * Get the CA URLs configured for the key type of spec with
+ * MDCertificateAuthorityForKey, or NULL when the MD's ca_urls apply.
+ */
+struct apr_array_header_t *md_key_ca_urls(const md_t *md, const struct md_pkey_spec_t *spec);
+
+/**
+ * Deep copy a list of md_key_ca_t* into pool p. NULL gives NULL.
+ */
+struct apr_array_header_t *md_key_cas_clone(apr_pool_t *p,
+                                            const struct apr_array_header_t *key_cas);
+
+/**
+ * Return != 0 iff both lists of md_key_ca_t* hold the same key types
+ * with the same CA URLs. NULL and an empty list are equal.
+ */
+int md_key_cas_eq(const struct apr_array_header_t *a, const struct apr_array_header_t *b);
 
 /** 
  * Convert the managed domain into a JSON representation and vice versa. 
