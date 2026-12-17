@@ -2315,7 +2315,7 @@ static int ssl_tai_props(unsigned char *props, const unsigned char *id, int id_l
 }
 
 /*
- * Open the SSLTAIChainFile for SSL_parse_certificates_with_properties().
+ * Open the SSLTAIChainFile for SSL_parse_pem_credentials().
  * A file with CERTIFICATE PROPERTIES blocks is used as it is.  A file without
  * any, such as a Merkle Tree Certificate as an ACME CA delivers it (certbot,
  * mod_md), is accepted when its first certificate's issuer is a trust anchor
@@ -2491,7 +2491,7 @@ static apr_status_t ssl_init_server_tai_credentials(server_rec *s,
     if (keys) {
         if ((pkeys = sk_EVP_PKEY_new_null()) == NULL
             || (in = BIO_new_file(keys, "r")) == NULL
-            || !SSL_parse_private_keys(in, pkeys)) {
+            || !SSL_parse_pem_private_keys(in, pkeys)) {
             ap_log_error(APLOG_MARK, APLOG_EMERG, 0, s, APLOGNO()
                          "Unable to load the trust anchor credential keys "
                          "from %s", keys);
@@ -2503,7 +2503,7 @@ static apr_status_t ssl_init_server_tai_credentials(server_rec *s,
 
     if ((creds = sk_SSL_CREDENTIAL_new_null()) == NULL
         || (in = ssl_tai_chain_open(s, chains)) == NULL
-        || !SSL_parse_certificates_with_properties(in, pkeys, creds)) {
+        || !SSL_parse_pem_credentials(in, pkeys, creds)) {
         ap_log_error(APLOG_MARK, APLOG_EMERG, 0, s, APLOGNO()
                      "Unable to load the trust anchor credential chains "
                      "from %s", chains);
